@@ -71,6 +71,16 @@ object SettingsDialog {
         val margin = number("円の外側の余裕 [物理開口径に対する%]", current.boundaryMarginPercent, d.boundaryMarginPercent)
 
         val autoStop = number("自動停止する塗り潰し率 [%] (0 で無効)", current.autoStopCoveragePercent, d.autoStopCoveragePercent)
+        label("保存形式")
+        val formatGroup = RadioGroup(ctx).apply {
+            orientation = RadioGroup.VERTICAL
+            CaptureFormat.entries.forEachIndexed { i, f ->
+                addView(RadioButton(ctx).apply { text = f.label; id = 100 + i })
+            }
+            check(100 + current.captureFormat.ordinal)
+        }
+        root.addView(formatGroup)
+
         val maxExposure = number("露光時間の上限 [ms] (0 で無効)", current.maxExposureMs, d.maxExposureMs)
 
         AlertDialog.Builder(ctx)
@@ -87,6 +97,7 @@ object SettingsDialog {
                     maxExposureMs = maxExposure.value(),
                     limitToCircle = limit.isChecked,
                     boundaryMarginPercent = margin.value(),
+                    captureFormat = CaptureFormat.entries[formatGroup.checkedRadioButtonId - 100],
                 )
                 onSave(s)
             }

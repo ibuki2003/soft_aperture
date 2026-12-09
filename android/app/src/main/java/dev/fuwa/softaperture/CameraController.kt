@@ -13,6 +13,7 @@ import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.TonemapCurve
 import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
@@ -26,8 +27,10 @@ import kotlin.math.abs
 class CameraInfo(
     val id: String,
     val characteristics: CameraCharacteristics,
-    /** ImageFormat.RAW_SENSOR か ImageFormat.JPEG。 */
-    val format: Int,
+    /** 実際に使う保存形式 (RAW 非対応なら JPEG_TONEMAP に落ちる)。 */
+    val format: CaptureFormat,
+    /** JPEG_TONEMAP で使うトーンカーブ (x0, y0, x1, y1, ...)。トーンカーブを指定できない端末では null。 */
+    val tonemapCurve: FloatArray?,
     val captureSize: Size,
     val previewSize: Size,
     /** 位置推定用の解析ストリーム (YUV_420_888) のサイズ。 */
@@ -39,7 +42,7 @@ class CameraInfo(
 ) {
     /** 物理開口径 = f / N [mm]。 */
     val physicalApertureMm: Float? get() = if (focalLengthMm != null && fNumber != null) focalLengthMm / fNumber else null
-    val formatName: String get() = if (format == ImageFormat.RAW_SENSOR) "RAW_SENSOR" else "JPEG"
+    val readerFormat: Int get() = if (format == CaptureFormat.JPEG_TONEMAP) ImageFormat.JPEG else ImageFormat.RAW_SENSOR
     /** LENS_FOCUS_DISTANCE の精度区分。 */
     val focusCalibrationName: String get() = when (characteristics.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)) {
         CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED -> "CALIBRATED"
@@ -111,7 +114,7 @@ class CameraController(private val ctx: Context) {
     private val pendingImages = HashMap<Long, Image>()
     private val pendingResults = HashMap<Long, Pair<TotalCaptureResult, FrameTag>>()
 
-    fun selectCamera(): CameraInfo? {
+    fun selectCamera(requested: CaptureFormat): CameraInfo? {
         val id = manager.cameraIdList.firstOrNull {
             manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
         } ?: return null
@@ -120,8 +123,13 @@ class CameraController(private val ctx: Context) {
         val caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
         val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)
         val useRaw = CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW in caps && !rawSizes.isNullOrEmpty()
-        val format = if (useRaw) ImageFormat.RAW_SENSOR else ImageFormat.JPEG
-        val captureSize = (if (useRaw) rawSizes!! else map.getOutputSizes(ImageFormat.JPEG)).maxBy { it.width.toLong() * it.height }
+        val format = if (requested != CaptureFormat.JPEG_TONEMAP && useRaw) requested else CaptureFormat.JPEG_TONEMAP
+        val captureSize = (if (format != CaptureFormat.JPEG_TONEMAP) rawSizes!! else map.getOutputSizes(ImageFormat.JPEG))
+            .maxBy { it.width.toLong() * it.height }
+        val tonemapCurve = if (format == CaptureFormat.JPEG_TONEMAP &&
+            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in caps &&
+            CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE in (ch.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: IntArray(0))
+        ) gammaCurve(minOf(ch.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 0, CURVE_POINTS)) else null
         val active = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)!!
         val aspect = active.width().toFloat() / active.height()
         val previewSize = map.getOutputSizes(SurfaceTexture::class.java)
@@ -136,6 +144,7 @@ class CameraController(private val ctx: Context) {
             id = id,
             characteristics = ch,
             format = format,
+            tonemapCurve = tonemapCurve,
             captureSize = captureSize,
             previewSize = previewSize,
             analysisSize = analysisSize,
@@ -147,11 +156,11 @@ class CameraController(private val ctx: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun open(texture: SurfaceTexture, listener: Listener) {
-        val info = info ?: selectCamera() ?: return listener.onError("背面カメラがありません")
+    fun open(texture: SurfaceTexture, format: CaptureFormat, listener: Listener) = handler.post {
+        val info = info?.takeIf { it.format == format } ?: selectCamera(format) ?: return@post listener.onError("背面カメラがありません")
         texture.setDefaultBufferSize(info.previewSize.width, info.previewSize.height)
         val preview = Surface(texture).also { previewSurface = it }
-        val r = ImageReader.newInstance(info.captureSize.width, info.captureSize.height, info.format, MAX_IMAGES)
+        val r = ImageReader.newInstance(info.captureSize.width, info.captureSize.height, info.readerFormat, MAX_IMAGES)
         r.setOnImageAvailableListener({ rd -> rd.acquireNextImage()?.let { onImage(it) } }, handler)
         reader = r
         val ar = ImageReader.newInstance(info.analysisSize.width, info.analysisSize.height, ImageFormat.YUV_420_888, 3)
@@ -306,11 +315,21 @@ class CameraController(private val ctx: Context) {
             val b = s.device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             b.addTarget(reader!!.surface)
             applyCommon(b)
-            if (info.format == ImageFormat.RAW_SENSOR) {
+            if (info.format != CaptureFormat.JPEG_TONEMAP) {
                 b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
             } else {
                 b.set(CaptureRequest.JPEG_ORIENTATION, info.sensorOrientation)
                 b.set(CaptureRequest.JPEG_QUALITY, 95.toByte())
+                info.tonemapCurve?.let { c ->
+                    b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+                    b.set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(c, c, c))
+                }
+                val ch = info.characteristics
+                if (CaptureRequest.EDGE_MODE_OFF in (ch.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: IntArray(0)))
+                    b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+                if (CaptureRequest.NOISE_REDUCTION_MODE_OFF in
+                    (ch.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0)))
+                    b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
             }
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(ss: CameraCaptureSession, req: CaptureRequest, result: TotalCaptureResult) {
@@ -341,5 +360,15 @@ class CameraController(private val ctx: Context) {
         private const val MAX_IMAGES = 8
         private const val MAX_INFLIGHT = 5
         private const val PREVIEW_FRAME_NS = 33_333_333L
+        private const val CURVE_POINTS = 65
+        const val CURVE_GAMMA = 2.2
+
+        /**
+         * 出力 y = x^(1/γ) の折れ線。y を等間隔にとるので、PC 側は y から x への折れ線補間で厳密に線形へ戻せる。
+         */
+        fun gammaCurve(points: Int): FloatArray = FloatArray(points * 2) { k ->
+            val y = (k / 2).toDouble() / (points - 1)
+            (if (k % 2 == 0) Math.pow(y, CURVE_GAMMA) else y).toFloat()
+        }
     }
 }

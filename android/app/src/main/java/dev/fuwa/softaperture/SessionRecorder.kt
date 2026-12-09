@@ -48,7 +48,8 @@ class SessionRecorder(
             put("start_wall_ms", System.currentTimeMillis())
             put("start_elapsed_ns", android.os.SystemClock.elapsedRealtimeNanos())
             put("camera_id", info.id)
-            put("format", info.formatName)
+            put("format", info.format.name)
+            info.tonemapCurve?.let { c -> put("tonemap_curve", JSONArray(c.toList().chunked(2).map { JSONArray(it.map(Float::toDouble)) })) }
             put("capture_size", JSONArray(listOf(info.captureSize.width, info.captureSize.height)))
             put("sensor_orientation", info.sensorOrientation)
             put("timestamp_source", if (ch.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
@@ -110,19 +111,24 @@ class SessionRecorder(
     override fun onFrame(image: Image, result: TotalCaptureResult, tag: FrameTag, done: () -> Unit) {
         writer.execute {
             try {
+                val t0 = System.nanoTime()
                 val name = "%05d.%s".format(tag.index, if (image.format == ImageFormat.RAW_SENSOR) "dng" else "jpg")
-                FileOutputStream(File(dir, name)).use { out ->
-                    if (image.format == ImageFormat.RAW_SENSOR) {
-                        DngCreator(info.characteristics, result).use { dng ->
+                FileOutputStream(File(dir, name)).buffered(1 shl 20).use { out ->
+                    when (info.format) {
+                        CaptureFormat.RAW -> DngCreator(info.characteristics, result).use { dng ->
                             dng.setOrientation(exifOrientation(info.sensorOrientation))
                             dng.writeImage(out, image)
                         }
-                    } else {
-                        val buf = image.planes[0].buffer
-                        val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
-                        out.write(bytes)
+                        CaptureFormat.RAW_BINNED ->
+                            BinnedDng.write(out, image, info.characteristics, result, exifOrientation(info.sensorOrientation))
+                        CaptureFormat.JPEG_TONEMAP -> {
+                            val buf = image.planes[0].buffer
+                            val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+                            out.write(bytes)
+                        }
                     }
                 }
+                Log.d(TAG, "frame ${tag.index} saved in ${(System.nanoTime() - t0) / 1_000_000} ms")
                 val p = tag.positionMm
                 frames.write(listOf(
                     tag.index, name, result.get(CaptureResult.SENSOR_TIMESTAMP), tag.triggerTimeNs,

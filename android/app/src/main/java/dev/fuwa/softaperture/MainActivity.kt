@@ -147,7 +147,7 @@ class MainActivity : Activity() {
     }
 
     private fun openCamera(st: SurfaceTexture) {
-        camera.open(st, object : CameraController.Listener {
+        camera.open(st, settings.captureFormat, object : CameraController.Listener {
             override fun onOpened(info: CameraInfo) = runOnUiThread {
                 if (vo == null) vo = VisualOdometry(info, info.analysisSize, tracker)
                 updateTransform(); configureGuide()
@@ -205,9 +205,11 @@ class MainActivity : Activity() {
     private fun openSettings() {
         if (state != State.IDLE) return
         SettingsDialog.show(this, settings, camera.info?.physicalApertureMm) { s ->
+            val reopen = s.captureFormat != settings.captureFormat
             settings = s
             s.save(this)
             configureGuide()
+            if (reopen && texture.isAvailable) { camera.close(); openCamera(texture.surfaceTexture!!) }
         }
     }
 
@@ -284,7 +286,7 @@ class MainActivity : Activity() {
         val info = camera.info
         when (state) {
             State.IDLE -> status.text = buildString {
-                append("形式: ${info?.formatName ?: "-"}  ")
+                append("形式: ${info?.format?.label ?: "-"}  ")
                 append("要求 %.1f mm / 物理 %.3f mm\n".format(settings.requiredApertureMm, physicalApertureMm))
                 append(focusText())
             }

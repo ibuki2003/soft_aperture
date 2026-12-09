@@ -11,7 +11,7 @@ Android/data/dev.fuwa.softaperture/files/<yyyyMMdd_HHmmss>/
 ├── frames.csv     撮影フレームごとのメタデータ
 ├── imu.csv        IMU の生値
 ├── vo.csv         映像による位置推定の各ステップ
-└── NNNNN.dng      撮影画像（RAW 非対応端末では NNNNN.jpg）
+└── NNNNN.dng      撮影画像（保存形式が JPEG なら NNNNN.jpg。下記「保存形式」）
 ```
 
 取得例: `adb pull /sdcard/Android/data/dev.fuwa.softaperture/files/<dir>`
@@ -32,13 +32,22 @@ IMU（`SensorEvent.timestamp`）も同じ時刻系なので、そのまま突き
 
 推定位置は、撮影開始時点の端末座標系で表した、開始位置からのカメラの平行移動 [mm]。
 
+## 保存形式
+
+設定で選ぶ。RAW 非対応の端末では常に `JPEG_TONEMAP` になる。
+
+- `RAW`: RAW_SENSOR を DngCreator でそのまま DNG にする（レンズシェーディングの GainMap を含む）。
+- `RAW_BINNED`: RAW_SENSOR の同色 2×2 画素の**和**で縦横 1/2 のベイヤー配列にした DNG。値は線形のままで、BlackLevel・WhiteLevel も 4 倍で記録する。CFA 配置・色変換行列・AsShotNeutral・Orientation は記録するが、レンズシェーディングの GainMap は含まない。縮小後の画素 (x, y) は元の列 4⌊x/2⌋ + (x mod 2) + {0, 2}、行も同様の 4 画素の和で、その重心は元の座標で列 2x + 1（x 偶数）/ 2x（x 奇数）になる（行も同じ）。
+- `JPEG_TONEMAP`: ISP で現像した JPEG（品質 95）。トーンカーブを `tonemap_curve` の折れ線（y = x^(1/2.2)、y 等間隔 65 点）に固定し、エッジ強調・ノイズ除去を切る。y→x の折れ線補間で線形値に戻せる。ホワイトバランスと色補正は撮影開始時の AWB ロック値で全画像共通。ISP のレンズシェーディング補正は掛かっている。8bit で白レベルの余裕はない。
+
 ## session.json
 
 | キー | 内容 |
 |---|---|
 | `device` | メーカー名 + 機種名 |
 | `start_wall_ms` / `start_elapsed_ns` | 開始時刻（UNIX ms / elapsedRealtime ns） |
-| `camera_id`, `format` | 使用カメラと保存形式（`RAW_SENSOR` / `JPEG`） |
+| `camera_id`, `format` | 使用カメラと保存形式（`RAW` / `RAW_BINNED` / `JPEG_TONEMAP`） |
+| `tonemap_curve` | `JPEG_TONEMAP` で使ったトーンカーブ `[[x, y], ...]`（R/G/B 共通）。指定できなかった端末では無し |
 | `capture_size` | 撮影画像サイズ `[w, h]` |
 | `sensor_orientation` | センサの向き [deg]。DNG の Orientation にも反映済み |
 | `timestamp_source` | `REALTIME` / `UNKNOWN` |

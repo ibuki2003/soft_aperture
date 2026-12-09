@@ -5,6 +5,16 @@ import android.content.Context
 /** 撮影トリガの方式。 */
 enum class TriggerMode { INTERVAL_MS, SPACING_PERCENT }
 
+/** 撮影画像の保存形式。 */
+enum class CaptureFormat(val label: String) {
+    /** RAW_SENSOR をそのまま DNG に。 */
+    RAW("RAW"),
+    /** RAW_SENSOR を同色 2×2 の和で縦横 1/2 にした DNG。 */
+    RAW_BINNED("RAW 1/2"),
+    /** ISP 現像の JPEG。トーンカーブを既知の曲線に固定し、エッジ強調とノイズ除去を切る。 */
+    JPEG_TONEMAP("JPEG (既知トーンカーブ)"),
+}
+
 data class Settings(
     /** ガイド円の直径として扱う要求開口径 [mm]。 */
     val requiredApertureMm: Float = 20f,
@@ -23,6 +33,7 @@ data class Settings(
     val limitToCircle: Boolean = true,
     /** 撮影範囲の余裕。物理開口径に対する割合 [%]。視点中心の許容半径は (D − a)/2 + a·この値/100。 */
     val boundaryMarginPercent: Float = 25f,
+    val captureFormat: CaptureFormat = CaptureFormat.RAW,
 ) {
     /** 撮影を許す視点中心の半径 [mm]。 */
     fun captureRadiusMm(physicalMm: Float): Float =
@@ -41,6 +52,7 @@ data class Settings(
             .putFloat("maxExposureMs", maxExposureMs)
             .putBoolean("limitToCircle", limitToCircle)
             .putFloat("boundaryMarginPercent", boundaryMarginPercent)
+            .putString("captureFormat", captureFormat.name)
             .apply()
     }
 
@@ -60,6 +72,8 @@ data class Settings(
                 maxExposureMs = p.getFloat("maxExposureMs", d.maxExposureMs),
                 limitToCircle = p.getBoolean("limitToCircle", d.limitToCircle),
                 boundaryMarginPercent = p.getFloat("boundaryMarginPercent", d.boundaryMarginPercent),
+                captureFormat = p.getString("captureFormat", null)
+                    ?.let { n -> CaptureFormat.entries.find { it.name == n } } ?: d.captureFormat,
             )
         }
     }
