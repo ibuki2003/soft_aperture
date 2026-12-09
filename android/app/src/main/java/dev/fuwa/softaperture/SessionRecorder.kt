@@ -33,6 +33,7 @@ class SessionRecorder(
     physicalApertureMm: Float,
     /** タップ AF 位置 (センサ正規化座標)。連続 AF なら null。 */
     focusPoint: Pair<Float, Float>?,
+    gyroCalibration: GyroCalibration?,
 ) : FrameSink, MotionTracker.RawSink {
     private val writer = Executors.newSingleThreadExecutor()
     private val imu: BufferedWriter
@@ -71,7 +72,16 @@ class SessionRecorder(
                 put("interval_ms", settings.intervalMs)
                 put("spacing_percent", settings.spacingPercent.toDouble())
                 put("auto_stop_coverage_percent", settings.autoStopCoveragePercent.toDouble())
+                put("max_exposure_ms", settings.maxExposureMs.toDouble())
+                put("limit_to_circle", settings.limitToCircle)
+                put("boundary_margin_percent", settings.boundaryMarginPercent.toDouble())
             })
+            put("gyro_calibration", gyroCalibration?.let {
+                JSONObject().apply {
+                    put("bias_rad_s", JSONArray(it.bias.toList()))
+                    put("wall_ms", it.wallMs)
+                }
+            } ?: JSONObject.NULL)
             put("focus", JSONObject().apply {
                 put("mode", if (focusPoint == null) "continuous_locked" else "tap_af")
                 focusPoint?.let { put("point_normalized", JSONArray(listOf(it.first.toDouble(), it.second.toDouble()))) }
@@ -80,18 +90,18 @@ class SessionRecorder(
         File(dir, "session.json").writeText(meta.toString(2))
         imu = File(dir, "imu.csv").bufferedWriter().apply { write("sensor,timestamp_ns,v0,v1,v2,v3,v4\n") }
         vo = File(dir, "vo.csv").bufferedWriter().apply {
-            write("timestamp_ns,points,residual_x_px,residual_y_px,rotation_px,depth_mm,pos_x_mm,pos_y_mm\n")
+            write("timestamp_ns,points,af_points,depth_points,inliers,rotation_px,depth_mm,keyframe,pos_x_mm,pos_y_mm\n")
         }
         frames = File(dir, "frames.csv").bufferedWriter().apply {
             write("index,file,sensor_timestamp_ns,trigger_elapsed_ns,exposure_ns,frame_duration_ns,iso," +
-                "focus_distance_diopter,focal_length_mm,aperture,af_state,est_x_mm,est_y_mm,est_z_mm\n")
+                "focus_distance_diopter,focal_length_mm,aperture,af_state,rolling_shutter_skew_ns,ois_mode,est_x_mm,est_y_mm,est_z_mm\n")
         }
     }
 
     /** 位置推定 1 ステップを vo.csv に追記する。 */
     fun onVoStep(st: VisualOdometry.Step) {
-        val line = listOf(st.timestampNs, st.points, st.residualPx[0], st.residualPx[1], st.rotationPx,
-            st.depthMm, st.positionMm[0], st.positionMm[1]).joinToString(",") + "\n"
+        val line = listOf(st.timestampNs, st.points, st.afPoints, st.depthPoints, st.inliers, st.rotationPx,
+            st.depthMm, if (st.keyframe) 1 else 0, st.positionMm[0], st.positionMm[1]).joinToString(",") + "\n"
         synchronized(vo) { if (!closed) vo.write(line) }
     }
 
@@ -126,7 +136,8 @@ class SessionRecorder(
                     result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.SENSOR_FRAME_DURATION),
                     result.get(CaptureResult.SENSOR_SENSITIVITY), result.get(CaptureResult.LENS_FOCUS_DISTANCE),
                     result.get(CaptureResult.LENS_FOCAL_LENGTH), result.get(CaptureResult.LENS_APERTURE),
-                    result.get(CaptureResult.CONTROL_AF_STATE), p[0], p[1], p[2],
+                    result.get(CaptureResult.CONTROL_AF_STATE),
+                    result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW), result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE), p[0], p[1], p[2],
                 ).joinToString(",") + "\n")
             } catch (e: Exception) {
                 Log.e(TAG, "frame ${tag.index} の保存に失敗", e)

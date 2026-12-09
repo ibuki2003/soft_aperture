@@ -51,7 +51,9 @@ class MainActivity : Activity() {
     private var coverage: CoverageMap? = null
     private var frameIndex = 0
     private var lastTriggerMs = 0L
-    private var lastTriggerPos: FloatArray? = null
+    /** 撮影済みの位置 [mm]。 */
+    private val triggered = ArrayList<FloatArray>()
+    private var gyroCalibration: GyroCalibration? = null
     /** タップ AF 位置 (センサ正規化座標)。 */
     private var focusSensor: Pair<Float, Float>? = null
     private var vo: VisualOdometry? = null
@@ -66,8 +68,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         OpenCVLoader.initLocal()
         settings = Settings.load(this)
+        gyroCalibration = GyroCalibration.load(this)
         camera = CameraController(this)
         tracker = MotionTracker(this)
+        gyroCalibration?.let { tracker.gyroBias = it.bias }
 
         texture = TextureView(this)
         guide = GuideView(this)
@@ -203,11 +207,34 @@ class MainActivity : Activity() {
 
     private fun openSettings() {
         if (state != State.IDLE) return
-        SettingsDialog.show(this, settings, camera.info?.physicalApertureMm) { s ->
+        SettingsDialog.show(this, settings, camera.info?.physicalApertureMm, gyroCalibrationText(), ::calibrateGyro) { s ->
             settings = s
             s.save(this)
             configureGuide()
         }
+    }
+
+    private fun gyroCalibrationText(): String {
+        val c = gyroCalibration ?: return "未較正"
+        val min = (System.currentTimeMillis() - c.wallMs) / 60000
+        val mrad = c.bias.joinToString(", ") { "%.2f".format(it * 1000) }
+        return "$min 分前 ($mrad mrad/s)"
+    }
+
+    private fun calibrateGyro() {
+        Toast.makeText(this, "ジャイロ較正中… 動かさないでください", Toast.LENGTH_SHORT).show()
+        tracker.calibrateGyro(GYRO_CALIB_MS) { r -> runOnUiThread {
+            val (mean, sd) = r ?: return@runOnUiThread Toast.makeText(this, "ジャイロの値が得られません", Toast.LENGTH_LONG).show()
+            if (sd.any { it > GYRO_CALIB_MAX_SD }) {
+                Toast.makeText(this, "揺れが大きいため較正を中止しました", Toast.LENGTH_LONG).show()
+                return@runOnUiThread
+            }
+            val c = GyroCalibration(mean, System.currentTimeMillis())
+            c.save(this)
+            gyroCalibration = c
+            tracker.gyroBias = mean
+            Toast.makeText(this, "較正しました: ${gyroCalibrationText()}", Toast.LENGTH_LONG).show()
+        } }
     }
 
     private fun toggleCapture() = when (state) {
@@ -224,21 +251,21 @@ class MainActivity : Activity() {
             return openSettings()
         }
         val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val rec = SessionRecorder(File(getExternalFilesDir(null), name), info, settings, phys, focusSensor)
+        val rec = SessionRecorder(File(getExternalFilesDir(null), name), info, settings, phys, focusSensor, gyroCalibration)
         recorder = rec
         coverage = CoverageMap(settings.requiredApertureMm, phys)
         configureGuide()
         frameIndex = 0
         lastTriggerMs = 0L
-        lastTriggerPos = null
+        triggered.clear()
         camera.sink = rec
         tracker.rawSink = rec
         val odo = vo ?: return
-        odo.reset()
+        odo.reset(focusSensor ?: (0.5f to 0.5f))
         lastVoStep = null
         odo.onStep = { st -> lastVoStep = st; rec.onVoStep(st) }
         camera.analysisSink = { img -> processAnalysis(odo, img) }
-        camera.lockForCapture()
+        camera.lockForCapture(settings.maxExposureMs.takeIf { it > 0 }?.let { (it * 1e6).toLong() })
         state = State.CAPTURING
         startButton.text = "停止"
         settingsButton.isEnabled = false
@@ -286,6 +313,7 @@ class MainActivity : Activity() {
                 append("形式: ${info?.formatName ?: "-"}  ")
                 append("要求 %.1f mm / 物理 %.3f mm\n".format(settings.requiredApertureMm, physicalApertureMm))
                 append(focusText())
+                append("\nジャイロ較正: ${gyroCalibrationText()}")
             }
             State.CAPTURING -> {
                 val pos = vo!!.positionMm()
@@ -294,7 +322,7 @@ class MainActivity : Activity() {
                 val cov = coverage!!.coverage * 100
                 val st = lastVoStep
                 status.text = "撮影中 %d 枚  塗り %.1f%%  位置 (%.1f, %.1f) mm\n".format(frameIndex, cov, pos[0], pos[1]) +
-                    "追跡点 ${st?.points ?: "-"}  " + focusText()
+                    "追跡点 ${st?.points ?: "-"} (AF ${st?.afPoints ?: "-"}, 推定 ${st?.inliers ?: "-"})  " + focusText()
                 if (settings.autoStopCoveragePercent > 0 && cov >= settings.autoStopCoveragePercent) stopCapture()
             }
             State.STOPPING -> if (camera.inflightCount == 0) finishCapture()
@@ -319,11 +347,14 @@ class MainActivity : Activity() {
     }
 
     private fun shouldTrigger(pos: FloatArray): Boolean {
-        val last = lastTriggerPos ?: return true
+        // 要求開口の円の外の視点は合成に寄与しない
+        if (settings.limitToCircle && hypot(pos[0], pos[1]) > settings.captureRadiusMm(physicalApertureMm)) return false
+        if (triggered.isEmpty()) return true
         return when (settings.triggerMode) {
             TriggerMode.INTERVAL_MS -> SystemClock.uptimeMillis() - lastTriggerMs >= settings.intervalMs
-            TriggerMode.SPACING_PERCENT ->
-                hypot(pos[0] - last[0], pos[1] - last[1]) >= physicalApertureMm * settings.spacingPercent / 100
+            // 撮影済みの最も近い位置から離れたら撮る (往復の行間や隙間も埋まる)
+            TriggerMode.SPACING_PERCENT -> triggered.minOf { hypot(pos[0] - it[0], pos[1] - it[1]) } >=
+                physicalApertureMm * settings.spacingPercent / 100
         }
     }
 
@@ -332,8 +363,14 @@ class MainActivity : Activity() {
         if (!camera.capture(tag)) return
         frameIndex++
         lastTriggerMs = SystemClock.uptimeMillis()
-        lastTriggerPos = pos
+        triggered += pos
         coverage!!.paint(pos[0], pos[1])
         guide.addPoint(pos[0], pos[1])
+    }
+
+    companion object {
+        private const val GYRO_CALIB_MS = 2000L
+        /** 較正中の角速度の標準偏差がこれ [rad/s] を超えたら、静置できていないとみなす。 */
+        private const val GYRO_CALIB_MAX_SD = 0.01
     }
 }

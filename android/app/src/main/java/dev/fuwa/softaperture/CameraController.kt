@@ -49,7 +49,7 @@ class CameraInfo(
 }
 
 /** プレビュー中に得られる最新のフォーカス状態。 */
-data class FocusStatus(val distanceDiopter: Float?, val afState: Int?)
+data class FocusStatus(val distanceDiopter: Float?, val afState: Int?, val exposureNs: Long?, val iso: Int?)
 
 /** 撮影フレーム 1 枚に付随する、トリガ時点の情報。 */
 data class FrameTag(val index: Int, val triggerTimeNs: Long, val positionMm: FloatArray)
@@ -88,15 +88,19 @@ class CameraController(private val ctx: Context) {
     private var afRegion: MeteringRectangle? = null
     /** 撮影中は AE/AWB/AF を固定する。 */
     private var locked = false
+    /** 撮影中に露光を手動で固定するときの (露光時間 [ns], ISO)。null なら AE ロック。 */
+    private var manualExposure: Pair<Long, Int>? = null
 
     @Volatile var sink: FrameSink? = null
-    @Volatile var focusStatus = FocusStatus(null, null)
+    @Volatile var focusStatus = FocusStatus(null, null, null, null)
         private set
     private val previewCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(s: CameraCaptureSession, req: CaptureRequest, result: TotalCaptureResult) {
             focusStatus = FocusStatus(
                 result.get(android.hardware.camera2.CaptureResult.LENS_FOCUS_DISTANCE),
                 result.get(android.hardware.camera2.CaptureResult.CONTROL_AF_STATE),
+                result.get(android.hardware.camera2.CaptureResult.SENSOR_EXPOSURE_TIME),
+                result.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY),
             )
         }
     }
@@ -207,7 +211,19 @@ class CameraController(private val ctx: Context) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         }
         b.set(CaptureRequest.CONTROL_AE_LOCK, locked)
+        manualExposure?.let { (exp, iso) ->
+            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exp, PREVIEW_FRAME_NS))
+        }
         b.set(CaptureRequest.CONTROL_AWB_LOCK, locked)
+        // OIS でレンズが動くと 1 枚ごとに主点がずれるので止める
+        val ois = info!!.characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+        if (ois?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF) == true) {
+            b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+        }
+        b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
     }
 
     private fun updateRepeating() {
@@ -252,15 +268,29 @@ class CameraController(private val ctx: Context) {
         updateRepeating()
     }
 
-    /** 撮影開始: AE/AWB をロックし、連続 AF ならその場でフォーカスもロックする。 */
-    fun lockForCapture() = handler.post {
+    /**
+     * 撮影開始: AE/AWB をロックし、連続 AF ならその場でフォーカスもロックする。
+     * AE の露光時間が [maxExposureNs] を超えていれば、露光時間を上限に縮めて同じ明るさになる ISO で手動固定する
+     * (ISO はセンサの範囲で頭打ち)。
+     */
+    fun lockForCapture(maxExposureNs: Long?) = handler.post {
         locked = true
+        manualExposure = null
+        val ch = info!!.characteristics
+        val manual = CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in
+            (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0))
+        val exp = focusStatus.exposureNs; val iso = focusStatus.iso
+        if (maxExposureNs != null && manual && exp != null && iso != null && exp > maxExposureNs) {
+            val range = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)!!
+            manualExposure = maxExposureNs to (iso.toDouble() * exp / maxExposureNs).toInt().coerceIn(range.lower, range.upper)
+        }
         updateRepeating()
         if (afRegion == null) sendTrigger(CaptureRequest.CONTROL_AF_TRIGGER_START)
     }
 
     fun unlock() = handler.post {
         locked = false
+        manualExposure = null
         if (afRegion == null) sendTrigger(CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
         updateRepeating()
     }
@@ -310,5 +340,6 @@ class CameraController(private val ctx: Context) {
     companion object {
         private const val MAX_IMAGES = 8
         private const val MAX_INFLIGHT = 5
+        private const val PREVIEW_FRAME_NS = 33_333_333L
     }
 }
