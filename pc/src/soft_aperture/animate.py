@@ -3,6 +3,8 @@
 Default settings: the session's target D, the AF focus plane, the target pupil centered on
 the mean camera position, no apodization. Frames use the low-resolution `Preview`."""
 
+import subprocess
+
 import cv2
 import numpy as np
 
@@ -12,23 +14,30 @@ from .session import Session
 from .weights import fit_pupil
 
 
-def write_video(path, frames, fps: float) -> None:
+def write_video(path, frames, fps: float, crf: int) -> None:
+    """H.264 through the ffmpeg CLI (OpenCV's writer has no quality control)."""
     h, w = frames[0].shape[:2]
-    vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
-    if not vw.isOpened():
-        raise RuntimeError(f"cannot open video writer for {path}")
-    for f in frames:
-        vw.write(f)
-    vw.release()
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-"]
+    cmd += ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]  # yuv420p needs even sizes
+    cmd += ["-c:v", "libx264", "-crf", str(crf), "-preset", "slow", "-pix_fmt", "yuv420p", str(path)]
+    subprocess.run(cmd, input=b"".join(f.tobytes() for f in frames), check=True)
 
 
 def label(rgb: np.ndarray, text: str) -> np.ndarray:
-    """8-bit BGR with the text in the top-left corner."""
+    """8-bit BGR with white, black-outlined text in the top-left corner.
+
+    The outline is the same stroke drawn at offsets: a thicker stroke would also widen the
+    glyph advance and drift away from the white text."""
     img = np.ascontiguousarray((rgb[..., ::-1] * 255).round().astype(np.uint8))
     scale = img.shape[1] / 900
-    org = (int(12 * scale), int(36 * scale))
-    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), max(1, int(4 * scale)), cv2.LINE_AA)
-    cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), max(1, int(1.5 * scale)), cv2.LINE_AA)
+    x, y = int(12 * scale), int(36 * scale)
+    t = max(1, round(1.5 * scale))
+    o = max(1, round(2 * scale))
+    for dx in (-o, 0, o):
+        for dy in (-o, 0, o):
+            if dx or dy:
+                cv2.putText(img, text, (x + dx, y + dy), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), t, cv2.LINE_AA)
+    cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), t, cv2.LINE_AA)
     return img
 
 
@@ -56,7 +65,7 @@ def run(args) -> None:
         f = fit(D)
         frames.append(label(pv.to_display(pv.synthesize(f.weights, rho0), args.ev), f"D {D:.1f} mm  N_eff {f.n_eff:.1f}"))
         print(f"  D {D:.2f} mm")
-    write_video(args.out / "anim_D.mp4", frames, args.fps)
+    write_video(args.out / "anim_D.mp4", frames, args.fps, args.crf)
 
     # focus sweep at the default D, uniform in inverse depth (= uniform in defocus blur)
     w0 = fit(D0).weights
@@ -64,5 +73,5 @@ def run(args) -> None:
     for rho in there_and_back(np.linspace(1 / focus_range[0], 1 / focus_range[1], args.frames)):
         frames.append(label(pv.to_display(pv.synthesize(w0, rho), args.ev), f"focus {1 / rho:.0f} mm  D {D0:g} mm"))
         print(f"  focus {1 / rho:.0f} mm")
-    write_video(args.out / "anim_focus.mp4", frames, args.fps)
+    write_video(args.out / "anim_focus.mp4", frames, args.fps, args.crf)
     print(f"wrote {args.out / 'anim_D.mp4'}, {args.out / 'anim_focus.mp4'}")

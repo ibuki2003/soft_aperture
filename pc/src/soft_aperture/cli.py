@@ -146,6 +146,7 @@ def main() -> None:
     m.add_argument("--focus-range", type=pair, help="focus sweep near,far [mm] (default: 1st..99th percentile of feature depths)")
     m.add_argument("--frames", type=int, default=40, help="frames per sweep direction")
     m.add_argument("--fps", type=float, default=20)
+    m.add_argument("--crf", type=int, default=14, help="x264 quality (lower = better; needs ffmpeg on PATH)")
     m.add_argument("--no-bounce", dest="bounce", action="store_false", help="sweep one way only (default: there and back, loops seamlessly)")
     m.add_argument("--width", type=int, default=900, help="width [px, sensor orientation]; shares the gui preview cache")
     m.add_argument("--ev", type=float, default=0.0, help="exposure adjustment on top of auto gain [EV]")

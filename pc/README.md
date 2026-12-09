@@ -9,7 +9,7 @@ Android アプリで撮影したセッション（[docs/capture-format.md](../do
 uv run soft-aperture align  <session_dir>            # 姿勢推定（重い。結果を保存）
 uv run soft-aperture render <session_dir> -D 12.5    # 合成（直径などを変えて何度でも）
 uv run soft-aperture gui    <session_dir>            # 対話的なプレビュー（align の後）
-uv run soft-aperture animate <session_dir>           # D と合焦距離を動かした動画 2 本
+uv run soft-aperture animate <session_dir>           # D と合焦距離を動かした動画 2 本（ffmpeg が必要）
 ```
 
 `gui` は開口径 D・apodize・合焦距離・露出をスライダで変えながら低解像度で合成を確認する。
