@@ -33,7 +33,6 @@ class SessionRecorder(
     physicalApertureMm: Float,
     /** タップ AF 位置 (センサ正規化座標)。連続 AF なら null。 */
     focusPoint: Pair<Float, Float>?,
-    gyroCalibration: GyroCalibration?,
 ) : FrameSink, MotionTracker.RawSink {
     private val writer = Executors.newSingleThreadExecutor()
     private val imu: BufferedWriter
@@ -76,12 +75,6 @@ class SessionRecorder(
                 put("limit_to_circle", settings.limitToCircle)
                 put("boundary_margin_percent", settings.boundaryMarginPercent.toDouble())
             })
-            put("gyro_calibration", gyroCalibration?.let {
-                JSONObject().apply {
-                    put("bias_rad_s", JSONArray(it.bias.toList()))
-                    put("wall_ms", it.wallMs)
-                }
-            } ?: JSONObject.NULL)
             put("focus", JSONObject().apply {
                 put("mode", if (focusPoint == null) "continuous_locked" else "tap_af")
                 focusPoint?.let { put("point_normalized", JSONArray(listOf(it.first.toDouble(), it.second.toDouble()))) }

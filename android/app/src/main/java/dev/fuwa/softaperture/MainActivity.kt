@@ -53,7 +53,6 @@ class MainActivity : Activity() {
     private var lastTriggerMs = 0L
     /** 撮影済みの位置 [mm]。 */
     private val triggered = ArrayList<FloatArray>()
-    private var gyroCalibration: GyroCalibration? = null
     /** タップ AF 位置 (センサ正規化座標)。 */
     private var focusSensor: Pair<Float, Float>? = null
     private var vo: VisualOdometry? = null
@@ -68,10 +67,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         OpenCVLoader.initLocal()
         settings = Settings.load(this)
-        gyroCalibration = GyroCalibration.load(this)
         camera = CameraController(this)
         tracker = MotionTracker(this)
-        gyroCalibration?.let { tracker.gyroBias = it.bias }
 
         texture = TextureView(this)
         guide = GuideView(this)
@@ -207,34 +204,11 @@ class MainActivity : Activity() {
 
     private fun openSettings() {
         if (state != State.IDLE) return
-        SettingsDialog.show(this, settings, camera.info?.physicalApertureMm, gyroCalibrationText(), ::calibrateGyro) { s ->
+        SettingsDialog.show(this, settings, camera.info?.physicalApertureMm) { s ->
             settings = s
             s.save(this)
             configureGuide()
         }
-    }
-
-    private fun gyroCalibrationText(): String {
-        val c = gyroCalibration ?: return "未較正"
-        val min = (System.currentTimeMillis() - c.wallMs) / 60000
-        val mrad = c.bias.joinToString(", ") { "%.2f".format(it * 1000) }
-        return "$min 分前 ($mrad mrad/s)"
-    }
-
-    private fun calibrateGyro() {
-        Toast.makeText(this, "ジャイロ較正中… 動かさないでください", Toast.LENGTH_SHORT).show()
-        tracker.calibrateGyro(GYRO_CALIB_MS) { r -> runOnUiThread {
-            val (mean, sd) = r ?: return@runOnUiThread Toast.makeText(this, "ジャイロの値が得られません", Toast.LENGTH_LONG).show()
-            if (sd.any { it > GYRO_CALIB_MAX_SD }) {
-                Toast.makeText(this, "揺れが大きいため較正を中止しました", Toast.LENGTH_LONG).show()
-                return@runOnUiThread
-            }
-            val c = GyroCalibration(mean, System.currentTimeMillis())
-            c.save(this)
-            gyroCalibration = c
-            tracker.gyroBias = mean
-            Toast.makeText(this, "較正しました: ${gyroCalibrationText()}", Toast.LENGTH_LONG).show()
-        } }
     }
 
     private fun toggleCapture() = when (state) {
@@ -251,7 +225,7 @@ class MainActivity : Activity() {
             return openSettings()
         }
         val name = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val rec = SessionRecorder(File(getExternalFilesDir(null), name), info, settings, phys, focusSensor, gyroCalibration)
+        val rec = SessionRecorder(File(getExternalFilesDir(null), name), info, settings, phys, focusSensor)
         recorder = rec
         coverage = CoverageMap(settings.requiredApertureMm, phys)
         configureGuide()
@@ -313,7 +287,6 @@ class MainActivity : Activity() {
                 append("形式: ${info?.formatName ?: "-"}  ")
                 append("要求 %.1f mm / 物理 %.3f mm\n".format(settings.requiredApertureMm, physicalApertureMm))
                 append(focusText())
-                append("\nジャイロ較正: ${gyroCalibrationText()}")
             }
             State.CAPTURING -> {
                 val pos = vo!!.positionMm()
@@ -366,11 +339,5 @@ class MainActivity : Activity() {
         triggered += pos
         coverage!!.paint(pos[0], pos[1])
         guide.addPoint(pos[0], pos[1])
-    }
-
-    companion object {
-        private const val GYRO_CALIB_MS = 2000L
-        /** 較正中の角速度の標準偏差がこれ [rad/s] を超えたら、静置できていないとみなす。 */
-        private const val GYRO_CALIB_MAX_SD = 0.01
     }
 }

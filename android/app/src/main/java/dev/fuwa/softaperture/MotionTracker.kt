@@ -22,13 +22,6 @@ class MotionTracker(ctx: Context) : SensorEventListener {
 
     @Volatile var rawSink: RawSink? = null
 
-    /** 角速度から差し引くジャイロのバイアス [rad/s] (端末座標系)。 */
-    @Volatile var gyroBias = DoubleArray(3)
-
-    /** 較正中の累積 (imu スレッドでのみ触る)。 */
-    private var calib: Array<DoubleArray>? = null
-    private var calibN = 0
-
     private val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val thread = HandlerThread("imu").apply { start() }
     private val handler = Handler(thread.looper)
@@ -62,10 +55,6 @@ class MotionTracker(ctx: Context) : SensorEventListener {
             else -> return
         }
         rawSink?.onSensor(name, e.timestamp, e.values)
-        if (e.sensor.type == Sensor.TYPE_GYROSCOPE) calib?.let { c ->
-            for (i in 0..2) { c[0][i] += e.values[i]; c[1][i] += e.values[i].toDouble() * e.values[i] }
-            calibN++
-        }
         if (e.sensor.type == Sensor.TYPE_GYROSCOPE) synchronized(lock) {
             gyroTs[gyroHead] = e.timestamp
             for (i in 0..2) gyroW[gyroHead][i] = e.values[i].toDouble()
@@ -75,29 +64,11 @@ class MotionTracker(ctx: Context) : SensorEventListener {
     }
 
     /**
-     * [durationMs] の間ジャイロを平均してバイアスを求める。端末を静置して呼ぶこと。
-     * 結果 (平均, 標準偏差 [rad/s]) は imu スレッドで [done] に渡す。サンプルがなければ null。
-     */
-    fun calibrateGyro(durationMs: Long, done: (Pair<DoubleArray, DoubleArray>?) -> Unit) {
-        // ボタンを押した揺れが収まるのを待ってから集める
-        handler.postDelayed({ calib = Array(2) { DoubleArray(3) }; calibN = 0 }, CALIB_SETTLE_MS)
-        handler.postDelayed({
-            val c = calib!!; val n = calibN
-            calib = null
-            if (n == 0) return@postDelayed done(null)
-            val mean = DoubleArray(3) { c[0][it] / n }
-            val sd = DoubleArray(3) { sqrt(maxOf(0.0, c[1][it] / n - mean[it] * mean[it])) }
-            done(mean to sd)
-        }, CALIB_SETTLE_MS + durationMs)
-    }
-
-    /**
      * 端末座標系での t1 → t2 の相対回転 R (row-major)。t1 時点の座標系で見た t2 時点の姿勢 (v_t1 = R v_t2)。
-     * 区間のジャイロをサンプル時刻で区切り、[gyroBias] を差し引いて積分する。
+     * 区間のジャイロをサンプル時刻で区切って積分する。
      */
     fun rotationBetween(t1: Long, t2: Long): DoubleArray = synchronized(lock) {
         val r = doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
-        val b = gyroBias
         var prev = t1
         val start = (gyroHead - gyroCount + GYRO_BUF) % GYRO_BUF
         for (k in 0 until gyroCount) {
@@ -107,7 +78,7 @@ class MotionTracker(ctx: Context) : SensorEventListener {
             // サンプルは直前区間の角速度とみなす。t2 を越えた分は t2 で打ち切る
             val end = minOf(ts, t2)
             val dt = (end - prev) * 1e-9
-            rotate(r, DoubleArray(3) { (gyroW[i][it] - b[it]) * dt })
+            rotate(r, DoubleArray(3) { gyroW[i][it] * dt })
             prev = end
             if (ts >= t2) break
         }
@@ -118,7 +89,6 @@ class MotionTracker(ctx: Context) : SensorEventListener {
 
     companion object {
         private const val GYRO_BUF = 8192
-        private const val CALIB_SETTLE_MS = 500L
 
         /** r ← r · exp([θ]×) */
         fun rotate(r: DoubleArray, t: DoubleArray) {

@@ -49,7 +49,6 @@ IMU（`SensorEvent.timestamp`）も同じ時刻系なので、そのまま突き
 | `focus_distance_calibration` | AF 距離の精度区分（`UNCALIBRATED` / `APPROXIMATE` / `CALIBRATED`） |
 | `physical_aperture_mm` | ガイド計算に使った物理開口径 |
 | `settings` | `required_aperture_mm`, `physical_aperture_override_mm`（null 可）, `trigger_mode`, `interval_ms`, `spacing_percent`（撮影済みの最も近い位置からの距離）, `auto_stop_coverage_percent`, `max_exposure_ms`（0 で無効）, `limit_to_circle`, `boundary_margin_percent` |
-| `gyro_calibration` | 静置較正で求めたジャイロのバイアス `bias_rad_s` `[x, y, z]` と較正時刻 `wall_ms`。未較正なら null。位置推定ではこれを差し引いている（`imu.csv` の値は差し引く前） |
 | `focus` | `mode`（`continuous_locked` / `tap_af`）、タップ時は `point_normalized`（センサ正規化座標） |
 
 Camera2 由来の値で端末が提供しないものはキーごと省略される。

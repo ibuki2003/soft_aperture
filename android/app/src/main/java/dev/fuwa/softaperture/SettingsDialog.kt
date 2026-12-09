@@ -13,8 +13,8 @@ import android.widget.TextView
 /** 設定 popup。OK で [onSave] に新しい設定を渡す。 */
 object SettingsDialog {
     fun show(
-        ctx: Context, current: Settings, cameraApertureMm: Float?, gyroCalibrationText: String,
-        onCalibrateGyro: () -> Unit, onSave: (Settings) -> Unit,
+        ctx: Context, current: Settings, cameraApertureMm: Float?,
+        onSave: (Settings) -> Unit,
     ) {
         val pad = (16 * ctx.resources.displayMetrics.density).toInt()
         val root = LinearLayout(ctx).apply {
@@ -72,12 +72,6 @@ object SettingsDialog {
 
         val autoStop = number("自動停止する塗り潰し率 [%] (0 で無効)", current.autoStopCoveragePercent, d.autoStopCoveragePercent)
         val maxExposure = number("露光時間の上限 [ms] (0 で無効)", current.maxExposureMs, d.maxExposureMs)
-
-        label("ジャイロ較正: $gyroCalibrationText")
-        root.addView(android.widget.Button(ctx).apply {
-            text = "較正 (机に置いて押す)"
-            setOnClickListener { onCalibrateGyro() }
-        })
 
         AlertDialog.Builder(ctx)
             .setTitle("設定")

@@ -65,22 +65,3 @@ data class Settings(
     }
 }
 
-/** 静置して求めたジャイロのバイアス [rad/s] と、求めた時刻。 */
-class GyroCalibration(val bias: DoubleArray, val wallMs: Long) {
-    fun save(ctx: Context) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("bias", bias.joinToString(","))
-            .putLong("wallMs", wallMs)
-            .apply()
-    }
-
-    companion object {
-        private const val PREFS = "gyro_calibration"
-
-        fun load(ctx: Context): GyroCalibration? {
-            val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val b = p.getString("bias", null) ?: return null
-            return GyroCalibration(b.split(",").map { it.toDouble() }.toDoubleArray(), p.getLong("wallMs", 0))
-        }
-    }
-}
