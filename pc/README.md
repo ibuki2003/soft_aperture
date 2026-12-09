@@ -9,6 +9,7 @@ Android アプリで撮影したセッション（[docs/capture-format.md](../do
 uv run soft-aperture align  <session_dir>            # 姿勢推定（重い。結果を保存）
 uv run soft-aperture render <session_dir> -D 12.5    # 合成（直径などを変えて何度でも）
 uv run soft-aperture gui    <session_dir>            # 対話的なプレビュー（align の後）
+uv run soft-aperture animate <session_dir>           # D と合焦距離を動かした動画 2 本
 ```
 
 `gui` は開口径 D・apodize・合焦距離・露出をスライダで変えながら低解像度で合成を確認する。
@@ -25,7 +26,8 @@ uv run soft-aperture gui    <session_dir>            # 対話的なプレビュ�
 | `synth_<tag>.png` / `.json` | 合成画像（16bit sRGB、表示向き、歪み補正済み）と使った重み |
 | `pupil_<tag>.png` | 視点の配置と重み、合成された瞳と目標との差 |
 | `reference.png` | 基準フレーム単体（同じ現像・歪み補正） |
-| `preview_cache.npz` | `gui` 用の低解像度キャッシュ（消してよい） |
+| `anim_D.mp4` / `anim_focus.mp4` | 標準設定（セッションの D、AF の合焦面）から D だけ・合焦距離だけを動かした往復動画（低解像度） |
+| `preview_cache.npz` | `gui` / `animate` 用の低解像度キャッシュ（消してよい） |
 
 主なオプション: `render --apodize 0.4`（瞳の縁をなだらかに）、`--focus-point u,v` / `--focus-depth mm`（再合焦）、
 `align --gyro-sigma`（ジャイロの信頼度）、`--focus-distance`（AF 距離を上書きして絶対スケールを決める）。

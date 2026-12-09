@@ -1,7 +1,7 @@
 """Interactive preview of the synthesis (matplotlib window).
 
-Every frame is developed and undistorted once into a low-resolution cache, so a change of
-aperture, focus or exposure only re-solves the weights and re-warps the cached previews.
+Uses the low-resolution `Preview`, so a change of aperture, focus or exposure only
+re-solves the weights and re-warps the cached frames.
 "Export" runs the same full-resolution synthesis as `render`.
 
 Left: preview (display orientation). Click to refocus on the features near that point.
@@ -13,33 +13,15 @@ import sys
 import threading
 from pathlib import Path
 
-import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Circle
 from matplotlib.widgets import Button, Slider
 
 from .align import Alignment, select_focus
-from .render import auto_gain, warp_to_reference
-from .session import Session, develop, linear_to_srgb
+from .preview import Preview, parameter_ranges
+from .session import Session
 from .weights import fit_pupil
-
-
-def load_previews(session: Session, al: Alignment, width: int, cache: Path) -> tuple[np.ndarray, float]:
-    """Undistorted reference-geometry previews (N, h, w, 3) float16, and their scale relative to the analysis image."""
-    s = width / (2 * al.K[0, 2])
-    if cache.exists():
-        z = np.load(cache)
-        if z["frames"].tolist() == al.frames and z["imgs"].shape[2] == width:
-            return z["imgs"], float(z["s"])
-    imgs = []
-    for n in al.frames:
-        print(f"  developing frame {n} for preview")
-        img, _ = warp_to_reference(develop(session.frames[n].path, half=al.scale < 1), session, al.K, np.eye(3))
-        imgs.append(cv2.resize(img, (width, round(img.shape[0] * width / img.shape[1])), interpolation=cv2.INTER_AREA).astype(np.float16))
-    imgs = np.stack(imgs)
-    np.savez(cache, imgs=imgs, s=s, frames=np.array(al.frames))
-    return imgs, s
 
 
 class Viewer:
@@ -49,14 +31,7 @@ class Viewer:
         self.al = Alignment.load(args.out / "alignment.npz")
         self.a = args.view_aperture or self.session.physical_aperture_mm
         self.centers = self.al.centers_mm()[:, :2]
-        self.orient = self.session.meta.get("sensor_orientation", 0)
-        self.imgs, self.s = load_previews(self.session, self.al, args.preview_width, args.out / "preview_cache.npz")
-        self.S = np.diag([self.s, self.s, 1.0])
-        self.gain = auto_gain(self.imgs[0].astype(np.float32))
-        # uint16 in memory: half the size of float32 and warps faster
-        self.img_max = float(self.imgs.max())
-        self.imgs = (np.clip(self.imgs.astype(np.float32) / self.img_max, 0, 1) * 65535).astype(np.uint16)
-        self.ones = np.ones(self.imgs.shape[1:3], np.float32)
+        self.pv = Preview(self.session, self.al, args.preview_width, args.out / "preview_cache.npz")
 
         self.D = self.session.meta["settings"]["required_aperture_mm"]
         self.apodize = 0.0
@@ -73,10 +48,8 @@ class Viewer:
         self.ax_img.set_axis_off()
         self.text = self.fig.text(0.66, 0.36, "", fontsize=9, va="top", family="monospace")
 
-        Dmax = 2 * np.max(np.linalg.norm(self.centers - self.center, axis=1)) + self.a
-        far = 1 / np.percentile(self.al.tracks.rho, 99)
-        near = 1 / np.percentile(self.al.tracks.rho, 1)
-        self.sl_D = Slider(self.fig.add_axes((0.08, 0.14, 0.5, 0.03)), "D [mm]", self.a, max(Dmax, self.D), valinit=self.D)
+        (d_lo, d_hi), (near, far) = parameter_ranges(self.al, self.a, self.D)
+        self.sl_D = Slider(self.fig.add_axes((0.08, 0.14, 0.5, 0.03)), "D [mm]", d_lo, d_hi, valinit=self.D)
         self.sl_apo = Slider(self.fig.add_axes((0.08, 0.10, 0.5, 0.03)), "apodize", 0.0, 1.0, valinit=0.0)
         self.sl_focus = Slider(
             self.fig.add_axes((0.08, 0.06, 0.5, 0.03)), "focus [mm]", np.log10(near), np.log10(far), valinit=np.log10(1 / self.rho)
@@ -128,20 +101,12 @@ class Viewer:
         if ev.inaxes is self.ax_pupil and ev.button == 1:
             self.set(center=np.array([ev.xdata, ev.ydata]))
         elif ev.inaxes is self.ax_img and ev.button == 1:
-            p = self.display_to_sensor(ev.xdata, ev.ydata) / self.s  # analysis-image (undistorted) pixels
+            p = self.pv.display_to_sensor(ev.xdata, ev.ydata) / self.pv.s  # analysis-image (undistorted) pixels
             sel = select_focus(self.al.tracks, p, self.al.focus_radius_px)
             if len(sel) == 0:
                 print("no features near that point")
                 return
             self.set_focus_depth(1 / float(np.median(self.al.tracks.rho[sel])))
-
-    def display_to_sensor(self, x, y) -> np.ndarray:
-        h, w = self.imgs.shape[1:3]
-        return {
-            90: np.array([y, h - 1 - x]),
-            180: np.array([w - 1 - x, h - 1 - y]),
-            270: np.array([w - 1 - y, x]),
-        }.get(self.orient, np.array([x, y]))
 
     # --- computation (worker thread) ---
 
@@ -157,25 +122,11 @@ class Viewer:
             try:
                 if fit is None or fit_key != key:
                     fit, key = fit_pupil(self.centers, self.a, req["D"], center=req["center"], apodize=req["apodize"]), fit_key
-                linear = self.synthesize(fit.weights, req["rho"])
+                linear = self.pv.synthesize(fit.weights, req["rho"])
             except RuntimeError as e:
                 fit, key, linear = None, None, str(e)
             with self.cond:
                 self.result = (req, fit, linear)
-
-    def synthesize(self, weights: np.ndarray, rho: float) -> np.ndarray:
-        h, w = self.imgs.shape[1:3]
-        acc = np.zeros((h, w, 3), np.float32)
-        norm = np.zeros((h, w), np.float32)
-        Sinv = np.linalg.inv(self.S)
-        flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
-        for i, wi in enumerate(weights):
-            if wi < 1e-3 * weights.max():
-                continue
-            H = self.S @ self.al.plane_homography(i, rho) @ Sinv
-            acc += wi * cv2.warpPerspective(self.imgs[i], H, (w, h), flags=flags, borderValue=0)
-            norm += wi * cv2.warpPerspective(self.ones, H, (w, h), flags=flags, borderValue=0)
-        return acc / (np.maximum(norm, 1e-6)[..., None] * 65535 / self.img_max)
 
     # --- display (GUI thread) ---
 
@@ -203,8 +154,7 @@ class Viewer:
         self.show_image()
 
     def show_image(self):
-        rgb = linear_to_srgb(np.clip(self.linear * (self.gain * 2**self.ev), 0, 1))
-        rgb = np.rot90(rgb, k={90: -1, 180: 2, 270: 1}.get(self.orient, 0))
+        rgb = self.pv.to_display(self.linear, self.ev)
         if self.img_artist is None:
             self.img_artist = self.ax_img.imshow(rgb)
         else:

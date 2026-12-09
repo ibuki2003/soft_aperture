@@ -61,6 +61,12 @@ def cmd_gui(args) -> None:
     run(args)
 
 
+def cmd_animate(args) -> None:
+    from .animate import run
+
+    run(args)
+
+
 def export(session: Session, al: Alignment, fit: PupilFit, rho: float, a: float, D: float, apodize: float, ev: float, out: Path, tag: str, save_linear: bool = False) -> None:
     """Full-resolution synthesis with the given pupil fit; writes synth_<tag>.png/.json, pupil_<tag>.png, reference.png."""
     out.mkdir(parents=True, exist_ok=True)
@@ -130,6 +136,20 @@ def main() -> None:
     v.add_argument("--view-aperture", type=float, help="per-view physical aperture [mm] (default: session value)")
     v.add_argument("--preview-width", type=int, default=900, help="preview image width [px, sensor orientation]")
     v.set_defaults(func=cmd_gui)
+
+    m = sub.add_parser("animate", help="write anim_D.mp4 and anim_focus.mp4 sweeping D and focus around the defaults")
+    common(m)
+    m.add_argument("-D", "--diameter", type=float, help="D for the focus sweep [mm] (default: session setting)")
+    m.add_argument("--view-aperture", type=float, help="per-view physical aperture [mm] (default: session value)")
+    m.add_argument("--apodize", type=float, default=0.0, help="taper the target pupil over this outer fraction of the radius")
+    m.add_argument("--d-range", type=pair, help="D sweep min,max [mm] (default: a .. extent of the camera centers)")
+    m.add_argument("--focus-range", type=pair, help="focus sweep near,far [mm] (default: 1st..99th percentile of feature depths)")
+    m.add_argument("--frames", type=int, default=40, help="frames per sweep direction")
+    m.add_argument("--fps", type=float, default=20)
+    m.add_argument("--no-bounce", dest="bounce", action="store_false", help="sweep one way only (default: there and back, loops seamlessly)")
+    m.add_argument("--width", type=int, default=900, help="width [px, sensor orientation]; shares the gui preview cache")
+    m.add_argument("--ev", type=float, default=0.0, help="exposure adjustment on top of auto gain [EV]")
+    m.set_defaults(func=cmd_animate)
 
     args = p.parse_args()
     args.out = args.out or args.session / "soft_aperture"
