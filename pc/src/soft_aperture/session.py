@@ -55,22 +55,33 @@ class Session:
         return cls(d, meta, frames, np.array(gyro).reshape(-1, 4))
 
     @property
+    def binning(self) -> int:
+        """Sensor pixels per stored pixel along each axis (RAW_BINNED stores 2x2 sums)."""
+        return 2 if self.meta.get("format") == "RAW_BINNED" else 1
+
+    @property
     def capture_size(self) -> tuple[int, int]:
+        """Size of the stored images (sensor orientation)."""
         w, h = self.meta["capture_size"]
-        return w, h
+        return w // self.binning, h // self.binning
 
     def intrinsics(self, scale: float) -> np.ndarray:
-        """K in pixels of the (sensor-oriented) image downscaled by `scale`."""
+        """K in pixels of the stored (sensor-oriented) image downscaled by `scale`."""
         cal = self.meta.get("lens_intrinsic_calibration")
         if cal and cal[0] > 0:
             fx, fy, cx, cy, s = cal
             l, t = self.meta.get("active_array", [0, 0])[:2]
             cx, cy = cx - l, cy - t
         else:  # fall back to focal length / sensor size
-            w, h = self.capture_size
+            w, h = self.meta["capture_size"]
             sw, _ = self.meta["sensor_physical_size_mm"]
             fx = fy = self.meta["focal_lengths_mm"][0] / sw * w
             cx, cy, s = w / 2, h / 2, 0.0
+        # Sensor pixels -> stored pixels. A binned pixel's centroid is 2x+1 / 2x for even / odd x
+        # (docs/capture-format.md), i.e. 2x + 0.5 on average: x_stored = (x - (b-1)/2) / b.
+        b = self.binning
+        fx, fy, s = fx / b, fy / b, s / b
+        cx, cy = (cx - (b - 1) / 2) / b, (cy - (b - 1) / 2) / b
         return np.array([[fx * scale, s * scale, cx * scale], [0, fy * scale, cy * scale], [0, 0, 1]])
 
     @property
