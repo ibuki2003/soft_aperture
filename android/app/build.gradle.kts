@@ -15,6 +15,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     compileOptions {
@@ -25,4 +26,8 @@ android {
 
 kotlin {
     compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
+}
+
+dependencies {
+    implementation("org.opencv:opencv:4.12.0")
 }

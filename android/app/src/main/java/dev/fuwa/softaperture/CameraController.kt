@@ -30,6 +30,8 @@ class CameraInfo(
     val format: Int,
     val captureSize: Size,
     val previewSize: Size,
+    /** 位置推定用の解析ストリーム (YUV_420_888) のサイズ。 */
+    val analysisSize: Size,
     val focalLengthMm: Float?,
     val fNumber: Float?,
     val sensorOrientation: Int,
@@ -74,6 +76,10 @@ class CameraController(private val ctx: Context) {
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
+    private var analysisReader: ImageReader? = null
+    private val analysisThread = HandlerThread("analysis").apply { start() }
+    /** 解析フレームの受け手。解析スレッドで呼ばれ、Image を close する責任を持つ。 */
+    @Volatile var analysisSink: ((Image) -> Unit)? = null
     private var previewSurface: Surface? = null
     var info: CameraInfo? = null
         private set
@@ -118,12 +124,17 @@ class CameraController(private val ctx: Context) {
             .filter { it.width <= 1920 && it.height <= 1440 }
             .sortedWith(compareBy<Size> { abs(it.width.toFloat() / it.height - aspect) }.thenByDescending { it.width * it.height })
             .first()
+        val analysisSize = map.getOutputSizes(ImageFormat.YUV_420_888)
+            .filter { it.width <= 640 }
+            .sortedWith(compareBy<Size> { abs(it.width.toFloat() / it.height - aspect) }.thenByDescending { it.width * it.height })
+            .first()
         return CameraInfo(
             id = id,
             characteristics = ch,
             format = format,
             captureSize = captureSize,
             previewSize = previewSize,
+            analysisSize = analysisSize,
             focalLengthMm = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull(),
             fNumber = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)?.firstOrNull(),
             sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
@@ -139,12 +150,18 @@ class CameraController(private val ctx: Context) {
         val r = ImageReader.newInstance(info.captureSize.width, info.captureSize.height, info.format, MAX_IMAGES)
         r.setOnImageAvailableListener({ rd -> rd.acquireNextImage()?.let { onImage(it) } }, handler)
         reader = r
+        val ar = ImageReader.newInstance(info.analysisSize.width, info.analysisSize.height, ImageFormat.YUV_420_888, 3)
+        ar.setOnImageAvailableListener({ rd ->
+            val img = rd.acquireLatestImage() ?: return@setOnImageAvailableListener
+            analysisSink?.invoke(img) ?: img.close()
+        }, Handler(analysisThread.looper))
+        analysisReader = ar
 
         manager.openCamera(info.id, object : CameraDevice.StateCallback() {
             override fun onOpened(dev: CameraDevice) {
                 device = dev
                 @Suppress("DEPRECATION")
-                dev.createCaptureSession(listOf(preview, r.surface), object : CameraCaptureSession.StateCallback() {
+                dev.createCaptureSession(listOf(preview, r.surface, ar.surface), object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
                         session = s
                         updateRepeating()
@@ -166,6 +183,7 @@ class CameraController(private val ctx: Context) {
             session?.close(); session = null
             device?.close(); device = null
             reader?.close(); reader = null
+            analysisReader?.close(); analysisReader = null
             previewSurface?.release(); previewSurface = null
             pendingImages.values.forEach { it.close() }
             pendingImages.clear()
@@ -175,7 +193,7 @@ class CameraController(private val ctx: Context) {
         }
     }
 
-    fun quit() { close(); thread.quitSafely() }
+    fun quit() { close(); thread.quitSafely(); analysisThread.quitSafely() }
 
     private fun applyCommon(b: CaptureRequest.Builder) {
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
@@ -196,6 +214,7 @@ class CameraController(private val ctx: Context) {
         val s = session ?: return
         val b = s.device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
         b.addTarget(previewSurface!!)
+        b.addTarget(analysisReader!!.surface)
         applyCommon(b)
         s.setRepeatingRequest(b.build(), previewCallback, handler)
     }
@@ -204,6 +223,7 @@ class CameraController(private val ctx: Context) {
         val s = session ?: return
         val b = s.device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
         b.addTarget(previewSurface!!)
+        b.addTarget(analysisReader!!.surface)
         applyCommon(b)
         b.set(CaptureRequest.CONTROL_AF_TRIGGER, trigger)
         s.capture(b.build(), null, handler)

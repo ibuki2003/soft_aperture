@@ -7,6 +7,10 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CaptureResult
+import android.media.Image
+import org.opencv.android.OpenCVLoader
+import org.opencv.core.CvType
+import org.opencv.core.Mat
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -30,7 +34,7 @@ import java.util.Locale
 import kotlin.math.hypot
 
 class MainActivity : Activity() {
-    private enum class State { IDLE, CALIBRATING, CAPTURING, STOPPING }
+    private enum class State { IDLE, CAPTURING, STOPPING }
 
     private lateinit var texture: TextureView
     private lateinit var guide: GuideView
@@ -50,6 +54,8 @@ class MainActivity : Activity() {
     private var lastTriggerPos: FloatArray? = null
     /** タップ AF 位置 (センサ正規化座標)。 */
     private var focusSensor: Pair<Float, Float>? = null
+    private var vo: VisualOdometry? = null
+    @Volatile private var lastVoStep: VisualOdometry.Step? = null
 
     private val ui = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
@@ -58,6 +64,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        OpenCVLoader.initLocal()
         settings = Settings.load(this)
         camera = CameraController(this)
         tracker = MotionTracker(this)
@@ -98,7 +105,6 @@ class MainActivity : Activity() {
             if (e.action == MotionEvent.ACTION_UP && state == State.IDLE) onTapFocus(e.x, e.y)
             true
         }
-        tracker.onCalibrated = { c -> runOnUiThread { onCalibrated(c) } }
     }
 
     override fun onResume() {
@@ -141,7 +147,10 @@ class MainActivity : Activity() {
 
     private fun openCamera(st: SurfaceTexture) {
         camera.open(st, object : CameraController.Listener {
-            override fun onOpened(info: CameraInfo) = runOnUiThread { updateTransform(); configureGuide() }
+            override fun onOpened(info: CameraInfo) = runOnUiThread {
+                if (vo == null) vo = VisualOdometry(info, info.analysisSize, tracker)
+                updateTransform(); configureGuide()
+            }
             override fun onError(message: String) = runOnUiThread {
                 Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
             }
@@ -203,7 +212,7 @@ class MainActivity : Activity() {
 
     private fun toggleCapture() = when (state) {
         State.IDLE -> startCapture()
-        State.CALIBRATING, State.CAPTURING -> stopCapture()
+        State.CAPTURING -> stopCapture()
         State.STOPPING -> Unit
     }
 
@@ -224,28 +233,41 @@ class MainActivity : Activity() {
         lastTriggerPos = null
         camera.sink = rec
         tracker.rawSink = rec
-        tracker.reset()
+        val odo = vo ?: return
+        odo.reset()
+        lastVoStep = null
+        odo.onStep = { st -> lastVoStep = st; rec.onVoStep(st) }
+        camera.analysisSink = { img -> processAnalysis(odo, img) }
         camera.lockForCapture()
-        state = State.CALIBRATING
+        state = State.CAPTURING
         startButton.text = "停止"
         settingsButton.isEnabled = false
     }
 
-    private fun onCalibrated(c: MotionTracker.Calibration) {
-        if (state != State.CALIBRATING) return
-        recorder?.writeCalibration(c)
-        state = State.CAPTURING
+    /** 解析スレッド: Y 面を複製して位置推定に回す。 */
+    private fun processAnalysis(odo: VisualOdometry, img: Image) {
+        val ts = img.timestamp
+        val gray = img.use {
+            val p = it.planes[0]
+            Mat(it.height, it.width, CvType.CV_8UC1, p.buffer, p.rowStride.toLong()).clone()
+        }
+        val d = camera.focusStatus.distanceDiopter
+        odo.process(gray, ts, d?.takeIf { it > 0f }?.let { 1000.0 / it })
     }
 
     private fun stopCapture() {
         state = State.STOPPING
         startButton.text = "保存中…"
         tracker.rawSink = null
+        camera.analysisSink = null
+        vo?.onStep = null
         // 残りのフレームは onTick で書き込み完了を待つ
     }
 
     private fun finishCapture() {
         tracker.rawSink = null
+        camera.analysisSink = null
+        vo?.onStep = null
         camera.unlock()
         val rec = recorder ?: return
         rec.close()
@@ -265,13 +287,14 @@ class MainActivity : Activity() {
                 append("要求 %.1f mm / 物理 %.3f mm\n".format(settings.requiredApertureMm, physicalApertureMm))
                 append(focusText())
             }
-            State.CALIBRATING -> status.text = "静止してください (IMU 較正中)\n" + focusText()
             State.CAPTURING -> {
-                val pos = tracker.positionMm()
+                val pos = vo!!.positionMm()
                 guide.setCurrent(pos[0], pos[1])
                 if (shouldTrigger(pos)) trigger(pos)
                 val cov = coverage!!.coverage * 100
-                status.text = "撮影中 %d 枚  塗り %.1f%%  位置 (%.1f, %.1f, %.1f) mm\n".format(frameIndex, cov, pos[0], pos[1], pos[2]) + focusText()
+                val st = lastVoStep
+                status.text = "撮影中 %d 枚  塗り %.1f%%  位置 (%.1f, %.1f) mm\n".format(frameIndex, cov, pos[0], pos[1]) +
+                    "追跡点 ${st?.points ?: "-"}  " + focusText()
                 if (settings.autoStopCoveragePercent > 0 && cov >= settings.autoStopCoveragePercent) stopCapture()
             }
             State.STOPPING -> if (camera.inflightCount == 0) finishCapture()

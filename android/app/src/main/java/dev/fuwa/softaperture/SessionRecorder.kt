@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit
  * - session.json: 設定・カメラ特性・フォーカス指定
  * - frames.csv: フレームごとのメタデータと推定位置
  * - imu.csv: IMU 生値 (sensor, timestamp_ns, v0..)
+ * - vo.csv: 映像による位置推定の各ステップ
  * - NNNNN.dng / NNNNN.jpg: 画像
  */
 class SessionRecorder(
@@ -36,7 +37,8 @@ class SessionRecorder(
     private val writer = Executors.newSingleThreadExecutor()
     private val imu: BufferedWriter
     private val frames: BufferedWriter
-    private var closed = false
+    private val vo: BufferedWriter
+    @Volatile private var closed = false
 
     init {
         dir.mkdirs()
@@ -77,22 +79,20 @@ class SessionRecorder(
         }
         File(dir, "session.json").writeText(meta.toString(2))
         imu = File(dir, "imu.csv").bufferedWriter().apply { write("sensor,timestamp_ns,v0,v1,v2,v3,v4\n") }
+        vo = File(dir, "vo.csv").bufferedWriter().apply {
+            write("timestamp_ns,points,residual_x_px,residual_y_px,rotation_px,depth_mm,pos_x_mm,pos_y_mm\n")
+        }
         frames = File(dir, "frames.csv").bufferedWriter().apply {
             write("index,file,sensor_timestamp_ns,trigger_elapsed_ns,exposure_ns,frame_duration_ns,iso," +
                 "focus_distance_diopter,focal_length_mm,aperture,af_state,est_x_mm,est_y_mm,est_z_mm\n")
         }
     }
 
-    /** IMU 較正結果を calibration.json に書く。 */
-    fun writeCalibration(c: MotionTracker.Calibration) {
-        val j = JSONObject().apply {
-            put("timestamp_ns", c.timestampNs)
-            put("duration_ns", MotionTracker.CALIB_NS)
-            put("samples", c.samples)
-            put("accel_mean_device_m_s2", JSONArray(c.accelMean.toList()))
-            put("gyro_bias_device_rad_s", JSONArray(c.gyroBias.toList()))
-        }
-        File(dir, "calibration.json").writeText(j.toString(2))
+    /** 位置推定 1 ステップを vo.csv に追記する。 */
+    fun onVoStep(st: VisualOdometry.Step) {
+        val line = listOf(st.timestampNs, st.points, st.residualPx[0], st.residualPx[1], st.rotationPx,
+            st.depthMm, st.positionMm[0], st.positionMm[1]).joinToString(",") + "\n"
+        synchronized(vo) { if (!closed) vo.write(line) }
     }
 
     override fun onSensor(sensorName: String, timestampNs: Long, values: FloatArray) {
@@ -142,7 +142,7 @@ class SessionRecorder(
         writer.shutdown()
         writer.awaitTermination(30, TimeUnit.SECONDS)
         frames.close()
-        synchronized(imu) { closed = true; imu.close() }
+        synchronized(imu) { synchronized(vo) { closed = true; imu.close(); vo.close() } }
     }
 
     private fun exifOrientation(deg: Int) = when (deg) {
