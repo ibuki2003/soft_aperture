@@ -1,0 +1,22 @@
+[project]
+name = "soft-aperture"
+version = "0.1.0"
+description = "Synthetic-aperture compositing for soft_aperture capture sessions"
+authors = [
+    { name = "'ibuki2003'", email = "'main@fuwa.dev'" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "opencv-python-headless>=5.1.0.95",
+    "rawpy>=0.28.0",
+    "scipy>=1.18.1",
+]
+
+[project.scripts]
+soft-aperture = "soft_aperture.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.16,<0.10.0"]
+build-backend = "uv_build"
