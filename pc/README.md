@@ -1,14 +1,20 @@
 # soft-aperture (PC)
 
 Android アプリで撮影したセッション（[docs/capture-format.md](../docs/capture-format.md)）から、
-多視点の画像を合焦面で位置合わせして重み付き加算し、大きな開口のボケを合成する CLI。
+多視点の画像を合焦面で位置合わせして重み付き加算し、大きな開口のボケを合成する CLI / 簡易 GUI。
 
 ## 使い方
 
 ```sh
 uv run soft-aperture align  <session_dir>            # 姿勢推定（重い。結果を保存）
 uv run soft-aperture render <session_dir> -D 12.5    # 合成（直径などを変えて何度でも）
+uv run soft-aperture gui    <session_dir>            # 対話的なプレビュー（align の後）
 ```
+
+`gui` は開口径 D・apodize・合焦距離・露出をスライダで変えながら低解像度で合成を確認する。
+画像をクリックするとその付近の特徴点に再合焦し、瞳の図をクリックすると目標の瞳の中心が移る。
+「Export」で `render` と同じフル解像度の合成を `synth_D<D>_gui.*` に書き出す。
+初回は全フレームを現像して `preview_cache.npz` に保存する（2 回目以降は数秒で起動）。
 
 出力は既定で `<session_dir>/soft_aperture/`。
 
@@ -19,6 +25,7 @@ uv run soft-aperture render <session_dir> -D 12.5    # 合成（直径などを�
 | `synth_<tag>.png` / `.json` | 合成画像（16bit sRGB、表示向き、歪み補正済み）と使った重み |
 | `pupil_<tag>.png` | 視点の配置と重み、合成された瞳と目標との差 |
 | `reference.png` | 基準フレーム単体（同じ現像・歪み補正） |
+| `preview_cache.npz` | `gui` 用の低解像度キャッシュ（消してよい） |
 
 主なオプション: `render --apodize 0.4`（瞳の縁をなだらかに）、`--focus-point u,v` / `--focus-depth mm`（再合焦）、
 `align --gyro-sigma`（ジャイロの信頼度）、`--focus-distance`（AF 距離を上書きして絶対スケールを決める）。

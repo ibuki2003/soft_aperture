@@ -9,7 +9,7 @@ from .align import Alignment, align, select_focus
 from .render import auto_gain, synthesize, to_output, warp_to_reference
 from .report import alignment_figure, pupil_figure
 from .session import Session, develop
-from .weights import fit_pupil
+from .weights import PupilFit, fit_pupil
 
 
 def pair(s: str) -> np.ndarray:
@@ -52,24 +52,34 @@ def cmd_render(args) -> None:
     fit = fit_pupil(al.centers_mm()[:, :2], a, D, center=args.center, apodize=args.apodize, smooth=args.pupil_smooth)
     print(f"target D={D} mm, view a={a:.2f} mm: N_eff {fit.n_eff:.1f} of {len(al.frames)}, pupil rms error {fit.rms_error:.1%}")
 
-    tag = args.tag or f"D{D:g}"
-    args.out.mkdir(parents=True, exist_ok=True)
-    pupil_figure(al, fit, a, D, args.out / f"pupil_{tag}.png")
+    export(session, al, fit, rho, a, D, args.apodize, args.ev, args.out, args.tag or f"D{D:g}", args.save_linear)
+
+
+def cmd_gui(args) -> None:
+    from .gui import run  # pulls in the interactive matplotlib backend
+
+    run(args)
+
+
+def export(session: Session, al: Alignment, fit: PupilFit, rho: float, a: float, D: float, apodize: float, ev: float, out: Path, tag: str, save_linear: bool = False) -> None:
+    """Full-resolution synthesis with the given pupil fit; writes synth_<tag>.png/.json, pupil_<tag>.png, reference.png."""
+    out.mkdir(parents=True, exist_ok=True)
+    pupil_figure(al, fit, a, D, out / f"pupil_{tag}.png")
 
     img = synthesize(session, al, fit.weights, rho)
     ref, _ = warp_to_reference(develop(session.frames[al.frames[0]].path, half=al.scale < 1), session, al.K, np.eye(3))
-    gain = auto_gain(ref) * 2**args.ev
+    gain = auto_gain(ref) * 2**ev
     orient = session.meta.get("sensor_orientation", 0)
-    cv2.imwrite(str(args.out / f"synth_{tag}.png"), to_output(img, gain, orient))
-    cv2.imwrite(str(args.out / "reference.png"), to_output(ref, gain, orient))
-    if args.save_linear:
-        np.save(args.out / f"synth_{tag}.npy", img)
-    (args.out / f"synth_{tag}.json").write_text(
+    cv2.imwrite(str(out / f"synth_{tag}.png"), to_output(img, gain, orient))
+    cv2.imwrite(str(out / "reference.png"), to_output(ref, gain, orient))
+    if save_linear:
+        np.save(out / f"synth_{tag}.npy", img)
+    (out / f"synth_{tag}.json").write_text(
         json.dumps(
             {
                 "diameter_mm": D,
                 "view_aperture_mm": a,
-                "apodize": args.apodize,
+                "apodize": apodize,
                 "pupil_smooth_mm": fit.smooth,
                 "focus_depth_mm": 1 / rho,
                 "center_mm": fit.center.tolist(),
@@ -80,7 +90,7 @@ def cmd_render(args) -> None:
             indent=2,
         )
     )
-    print(f"wrote {args.out}/synth_{tag}.png, pupil_{tag}.png, reference.png")
+    print(f"wrote {out}/synth_{tag}.png, pupil_{tag}.png, reference.png")
 
 
 def main() -> None:
@@ -114,6 +124,12 @@ def main() -> None:
     r.add_argument("--tag", help="output file name tag (default: D<diameter>)")
     r.add_argument("--save-linear", action="store_true", help="also save the linear float image as .npy")
     r.set_defaults(func=cmd_render)
+
+    v = sub.add_parser("gui", help="interactive preview: aperture, focus and exposure; exports like render")
+    common(v)
+    v.add_argument("--view-aperture", type=float, help="per-view physical aperture [mm] (default: session value)")
+    v.add_argument("--preview-width", type=int, default=900, help="preview image width [px, sensor orientation]")
+    v.set_defaults(func=cmd_gui)
 
     args = p.parse_args()
     args.out = args.out or args.session / "soft_aperture"

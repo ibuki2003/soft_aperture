@@ -1,11 +1,8 @@
 """Diagnostic figures. Image-space plots use the reference image in sensor orientation;
 camera positions use reference camera coordinates (x right, y down as in that image)."""
 
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
 from .align import Alignment
@@ -23,7 +20,8 @@ def _positions(ax, c, labels, title):
 
 
 def alignment_figure(session: Session, al: Alignment, stats: dict, path) -> None:
-    fig, axs = plt.subplots(2, 3, figsize=(16, 10))
+    fig = Figure(figsize=(16, 10))
+    axs = fig.subplots(2, 3)
     tr = al.tracks
 
     ax = axs[0, 0]
@@ -76,11 +74,11 @@ def alignment_figure(session: Session, al: Alignment, stats: dict, path) -> None
 
     fig.tight_layout()
     fig.savefig(path, dpi=110)
-    plt.close(fig)
 
 
 def pupil_figure(al: Alignment, fit: PupilFit, view_diameter: float, target_diameter: float, path) -> None:
-    fig, axs = plt.subplots(1, 3, figsize=(16, 5.5))
+    fig = Figure(figsize=(16, 5.5))
+    axs = fig.subplots(1, 3)
     c = al.centers_mm()[:, :2]
     ext = [fit.grid_x[0], fit.grid_x[-1], fit.grid_y[-1], fit.grid_y[0]]
 
@@ -109,4 +107,3 @@ def pupil_figure(al: Alignment, fit: PupilFit, view_diameter: float, target_diam
 
     fig.tight_layout()
     fig.savefig(path, dpi=110)
-    plt.close(fig)
