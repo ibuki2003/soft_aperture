@@ -9,6 +9,7 @@ Android アプリで撮影したセッション（[docs/capture-format.md](../do
 uv run soft-aperture align  <session_dir>            # 姿勢推定（重い。結果を保存）
 uv run soft-aperture render <session_dir> -D 12.5    # 合成（直径などを変えて何度でも）
 uv run soft-aperture gui    <session_dir>            # 対話的なプレビュー（align の後）
+uv run soft-aperture stack  <session_dir>            # 比較用: 姿勢推定なしで AF 付近を相似変換で合わせて全フレーム平均
 uv run soft-aperture animate <session_dir>           # D と合焦距離を動かした動画 2 本（ffmpeg が必要）
 ```
 
@@ -27,6 +28,7 @@ uv run soft-aperture animate <session_dir>           # D と合焦距離を動�
 | `pupil_<tag>.png` | 視点の配置と重み、合成された瞳と目標との差 |
 | `reference.png` | 基準フレーム単体（同じ現像・歪み補正） |
 | `anim_D.mp4` / `anim_focus.mp4` | 標準設定（セッションの D、AF の合焦面）から D だけ・合焦距離だけを動かした往復動画（低解像度） |
+| `stack.png` | `stack` の結果（等重み・全フレーム・歪み補正なし） |
 | `preview_cache.npz` | `gui` / `animate` 用の低解像度キャッシュ（消してよい） |
 
 主なオプション: `render --apodize 0.4`（瞳の縁をなだらかに）、`--focus-point u,v` / `--focus-depth mm`（再合焦）、

@@ -61,6 +61,12 @@ def cmd_gui(args) -> None:
     run(args)
 
 
+def cmd_stack(args) -> None:
+    from .stack import run
+
+    run(args)
+
+
 def cmd_animate(args) -> None:
     from .animate import run
 
@@ -136,6 +142,16 @@ def main() -> None:
     v.add_argument("--view-aperture", type=float, help="per-view physical aperture [mm] (default: session value)")
     v.add_argument("--preview-width", type=int, default=900, help="preview image width [px, sensor orientation]")
     v.set_defaults(func=cmd_gui)
+
+    k = sub.add_parser("stack", help="naive baseline: similarity-align on the AF area and average all frames (no align needed)")
+    common(k)
+    k.add_argument("--full", action="store_true", help="full resolution (default: half)")
+    k.add_argument("--focus-radius", type=float, default=0.08, help="AF area radius as a fraction of the image width")
+    k.add_argument("--features", type=int, default=4000, help="SIFT features per frame")
+    k.add_argument("--ransac", type=float, default=2.0, help="RANSAC threshold [px]")
+    k.add_argument("--min-inliers", type=int, default=6, help="skip frames with fewer matches in the AF area")
+    k.add_argument("--ev", type=float, default=0.0, help="exposure adjustment on top of auto gain [EV]")
+    k.set_defaults(func=cmd_stack)
 
     m = sub.add_parser("animate", help="write anim_D.mp4 and anim_focus.mp4 sweeping D and focus around the defaults")
     common(m)
